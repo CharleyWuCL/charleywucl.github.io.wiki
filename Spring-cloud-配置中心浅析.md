@@ -1,4 +1,4 @@
-## Spring cloud 配置中心浅析
+###OverView
 
 Spring Cloud作为时下微服务开发最为流行的框架，除了提供服务发现、网关、负载均衡与熔断等组件外，另外也提供了如配置中心，分布式追踪等辅助组件。今天就来介绍下Spring Cloud下的配置中心组件。
 
@@ -24,7 +24,7 @@ Spring Cloud下配置中心有两种实现方式，一种是`Spring-cloud-config
 
 #### 系统架构
 
-
+![SpringCloudConfig](image/SpringCloudConfig.png)
 
 #### 配置拉取
 
@@ -33,10 +33,40 @@ Spring Cloud下配置中心有两种实现方式，一种是`Spring-cloud-config
 build.gradle
 
 ```javascript
+buildscript {
+    ext {
+        springBootVersion = '2.0.1.RELEASE'
+    }
+    repositories {
+        mavenCentral()
+    }
+    dependencies {
+        classpath("org.springframework.boot:spring-boot-gradle-plugin:${springBootVersion}")
+    }
+}
+
+apply plugin: 'java'
+apply plugin: 'org.springframework.boot'
+apply plugin: 'io.spring.dependency-management'
+
+repositories {
+    mavenCentral()
+}
+
+dependencyManagement {
+    imports {
+        mavenBom 'org.springframework.cloud:spring-cloud-dependencies:Finchley.SR1'
+    }
+}
+
 dependencies {
     compile 'org.springframework.cloud:spring-cloud-config-server'
+    compile 'org.springframework.cloud:spring-cloud-starter-bus-kafka'
+    compile 'org.springframework.boot:spring-boot-starter-actuator'
 }
 ```
+
+> **特别注意：**SpringBoot与SpringCloud的版本要比配，否则会出现自动刷新不可用的问题。这里用到的版本是SpringBoot: `2.0.1.RELEASE`及SpringCloud: `Finchley.SR1`，其他版本未详细测试。
 
 application.yml
 
@@ -48,6 +78,9 @@ spring:
   application:
     name: config-server
   cloud:
+  	bus:
+  	  #如果需要追踪事件，可以启用trace端点，在/bus-refresh后调用/trace
+  	  trace: true
     config:
       server:
         git:
@@ -55,6 +88,18 @@ spring:
           search-paths: config/
           username: xxx
           password: xxx
+    stream:
+      kafka:
+        binder:
+          zk-nodes: localhost:2181
+          brokers: localhost:9092
+          
+#SpringBoot 2.0 需要开启端点才能使用 POST http://localhost:8888/actuator/bus-refresh
+management:
+  endpoints:
+    web:
+      exposure:
+        include: bus-refresh
 ```
 
 ConfigServerApplication.java
@@ -82,9 +127,37 @@ public class ConfigServerApplication {
 build.gradle
 
 ```javascript
+buildscript {
+    ext {
+        springBootVersion = '2.0.1.RELEASE'
+    }
+    repositories {
+        mavenCentral()
+    }
+    dependencies {
+        classpath("org.springframework.boot:spring-boot-gradle-plugin:${springBootVersion}")
+    }
+}
+
+apply plugin: 'java'
+apply plugin: 'org.springframework.boot'
+apply plugin: 'io.spring.dependency-management'
+
+repositories {
+    mavenCentral()
+}
+
+dependencyManagement {
+    imports {
+        mavenBom 'org.springframework.cloud:spring-cloud-dependencies:Finchley.SR1'
+    }
+}
+
 dependencies {
     compile 'org.springframework.boot:spring-boot-starter-web'
     compile 'org.springframework.cloud:spring-cloud-starter-config'
+    compile 'org.springframework.cloud:spring-cloud-starter-bus-kafka'
+    compile 'org.springframework.boot:spring-boot-starter-actuator'
 }
 ```
 
@@ -98,21 +171,35 @@ spring:
     config:
       uri: http://localhost:8888
       profile: test
+    stream:
+      kafka:
+        binder:
+          zk-nodes: localhost:2181
+          brokers: localhost:9092
 ```
 
-ConfigCLientApplication.java
+ConfigClientApplication.java
 
 ```java
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 
 @SpringBootApplication
+@RefreshScope //自动刷新注解
+@RestController
 public class ConfigClientApplication {
 
   public static void main(String[] args) {
     SpringApplication.run(ConfigClientApplication.class, args);
   }
 
+  @Value("${text}")
+  private String text;
+
+  @GetMapping("/text")
+  public String text(){
+    return text;
+  }
 }
 ```
 
@@ -125,6 +212,9 @@ config/config-client-test.yml
 ```yml
 server:
     port: 10001
+    
+#自动刷新测试配置
+text: Hello World
 ```
 
 
@@ -144,6 +234,15 @@ server:
 
 #### 配置刷新
 
+1. 启动ConfigServer及Client，调用Client的`text`API，输出结果为`Hello World`。
+
+2. 在Git上修改`text`值为`Hello World 1234`并提交；
+
+3. 用`POST`方式调用ConfigServer的`/actuator/bus-refresh`端点刷新配置；
+4. 再次调用Client的`/text`API，输出结果为`Hello World 1234`；
+
+> 刷新命令：`curl -X POST http://configServer:8888/actuator/bus-refresh`
+>
+> 可以通过Git的`WebHook`方式自动触发刷新动作。
 
 
-### Part2: Spring Cloud Zookeeper
